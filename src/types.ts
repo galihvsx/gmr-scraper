@@ -13,7 +13,34 @@ export interface ScraperOptions {
   pages?: number | "max";
   clean?: boolean;
   lang?: string;
+  retry?: RetryOptions;
+  cache?: CacheOptions;
+  rateLimit?: RateLimitOptions;
+  timeout?: number;
+  onProgress?: ProgressCallback;
 }
+
+export interface RetryOptions {
+  maxAttempts?: number;
+  initialDelay?: number;
+  maxDelay?: number;
+  backoffMultiplier?: number;
+  timeout?: number;
+  retryCondition?: (error: Error) => boolean;
+}
+
+export interface CacheOptions {
+  enabled?: boolean;
+  ttl?: number;
+  maxSize?: number;
+}
+
+export interface RateLimitOptions {
+  requestsPerSecond?: number;
+  burstSize?: number;
+}
+
+export type ProgressCallback = (current: number, total: number | "max") => void;
 
 export interface ReviewTime {
   published: string;
@@ -66,4 +93,30 @@ export interface ParsedReview {
   images: ReviewImage[] | null;
   source: string;
   response: ReviewResponse | null;
+}
+
+export interface ReviewAnalytics {
+  totalReviews: number;
+  averageRating: number;
+  ratingDistribution: Record<number, number>;
+  reviewsWithText: number;
+  reviewsWithImages: number;
+  reviewsWithResponse: number;
+}
+
+export interface BatchResult {
+  url: string;
+  placeId?: string;
+  reviews: ParsedReview[] | any[];
+  analytics?: ReviewAnalytics;
+  error?: Error;
+}
+
+export interface FilterOptions {
+  minRating?: number;
+  maxRating?: number;
+  hasText?: boolean;
+  hasImages?: boolean;
+  hasResponse?: boolean;
+  keywords?: string[];
 }

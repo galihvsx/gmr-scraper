@@ -1,6 +1,16 @@
+import { Cache, createCacheKey } from "./cache";
+import { FetchError, InvalidUrlError } from "./errors";
 import { buildRpcUrl, extractPlaceId, resolveUrl } from "./extractors";
 import { parseReviews } from "./parser";
-import { SortEnum, type ParsedReview, type SortType } from "./types";
+import { RateLimiter } from "./rate-limiter";
+import { withRetry } from "./retry";
+import {
+  SortEnum,
+  type ParsedReview,
+  type ProgressCallback,
+  type RetryOptions,
+  type SortType,
+} from "./types";
 
 /**
  * Validates the scraper parameters.
@@ -12,11 +22,11 @@ export function validateParams(
   clean: boolean | undefined
 ): void {
   if (!url) {
-    throw new Error("URL is required");
+    throw new InvalidUrlError("URL is required");
   }
 
   if (sortType && !SortEnum[sortType]) {
-    throw new Error(
+    throw new InvalidUrlError(
       `Invalid sort type: ${sortType}. Valid options: ${Object.keys(SortEnum)
         .filter((k) => isNaN(Number(k)))
         .join(", ")}`
@@ -28,7 +38,7 @@ export function validateParams(
     pages !== "max" &&
     (typeof pages !== "number" || pages < 1)
   ) {
-    throw new Error("Pages must be 'max' or a positive number");
+    throw new InvalidUrlError("Pages must be 'max' or a positive number");
   }
 }
 
@@ -40,41 +50,77 @@ export async function fetchReviews(
   sort: SortEnum,
   nextPageToken: string = "",
   searchQuery: string = "",
-  lang: string = "en"
+  lang: string = "en",
+  cache?: Cache,
+  rateLimiter?: RateLimiter,
+  retryOptions?: RetryOptions
 ): Promise<{ data: any[]; nextPageToken: string | null }> {
-  const apiUrl = buildRpcUrl(placeId, sort, nextPageToken, searchQuery, lang);
+  const cacheKey = cache
+    ? createCacheKey(placeId, sort, nextPageToken, searchQuery, lang)
+    : "";
 
-  const response = await fetch(apiUrl, {
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to fetch reviews: ${response.statusText}`);
+  if (cache && cacheKey) {
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
   }
 
-  const textData = await response.text();
-  const cleanJson = textData.replace(/^\)\]\}'/, "");
+  const fetchFn = async () => {
+    const apiUrl = buildRpcUrl(placeId, sort, nextPageToken, searchQuery, lang);
 
-  let parsedData;
-  try {
-    parsedData = JSON.parse(cleanJson);
-  } catch (e) {
-    console.error("Failed to parse JSON:", cleanJson.substring(0, 100));
-    throw new Error("Failed to parse API response");
+    const actualFetch = async () => {
+      const response = await fetch(apiUrl, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        },
+      });
+
+      if (!response.ok) {
+        throw new FetchError(
+          `Failed to fetch reviews: ${response.statusText}`,
+          response.status
+        );
+      }
+
+      const textData = await response.text();
+      const cleanJson = textData.replace(/^\)\]\}'/, "");
+
+      let parsedData;
+      try {
+        parsedData = JSON.parse(cleanJson);
+      } catch (e) {
+        console.error("Failed to parse JSON:", cleanJson.substring(0, 100));
+        throw new FetchError("Failed to parse API response");
+      }
+
+      if (!parsedData || !Array.isArray(parsedData)) {
+        console.warn("Unexpected response structure:", parsedData);
+        return { data: [], nextPageToken: null };
+      }
+
+      const reviews = parsedData[2] || [];
+      const nextToken = parsedData[1] || null;
+
+      return { data: reviews, nextPageToken: nextToken };
+    };
+
+    if (rateLimiter) {
+      return rateLimiter.execute(actualFetch);
+    }
+    return actualFetch();
+  };
+
+  const result = retryOptions
+    ? await withRetry(fetchFn, retryOptions)
+    : await fetchFn();
+
+  if (cache && cacheKey) {
+    cache.set(cacheKey, result);
   }
 
-  if (!parsedData || !Array.isArray(parsedData)) {
-    console.warn("Unexpected response structure:", parsedData);
-    return { data: [], nextPageToken: null };
-  }
-
-  const reviews = parsedData[2] || [];
-  const nextToken = parsedData[1] || null;
-
-  return { data: reviews, nextPageToken: nextToken };
+  return result;
 }
 
 /**
@@ -86,14 +132,31 @@ export async function paginateReviews(
   pages: number | "max",
   searchQuery: string,
   clean: boolean,
-  lang: string = "en"
+  lang: string = "en",
+  cache?: Cache,
+  rateLimiter?: RateLimiter,
+  retryOptions?: RetryOptions,
+  onProgress?: ProgressCallback
 ): Promise<any[] | ParsedReview[]> {
   const resolvedUrl = await resolveUrl(url);
   const placeId = extractPlaceId(resolvedUrl);
 
-  const initial = await fetchReviews(placeId, sort, "", searchQuery, lang);
+  const initial = await fetchReviews(
+    placeId,
+    sort,
+    "",
+    searchQuery,
+    lang,
+    cache,
+    rateLimiter,
+    retryOptions
+  );
   let allReviews = [...initial.data];
   let nextPageToken = initial.nextPageToken;
+
+  if (onProgress) {
+    onProgress(1, pages);
+  }
 
   if (pages === 1 || !nextPageToken) {
     return clean ? parseReviews(allReviews) : allReviews;
@@ -103,7 +166,9 @@ export async function paginateReviews(
   const maxPages = pages === "max" ? Infinity : pages;
 
   while (nextPageToken && currentPage <= maxPages) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (!rateLimiter) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
 
     try {
       const nextBatch = await fetchReviews(
@@ -111,10 +176,17 @@ export async function paginateReviews(
         sort,
         nextPageToken,
         searchQuery,
-        lang
+        lang,
+        cache,
+        rateLimiter,
+        retryOptions
       );
       allReviews = [...allReviews, ...nextBatch.data];
       nextPageToken = nextBatch.nextPageToken;
+
+      if (onProgress) {
+        onProgress(currentPage, pages);
+      }
 
       if (!nextBatch.data.length && !nextPageToken) {
         break;
