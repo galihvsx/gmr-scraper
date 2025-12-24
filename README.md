@@ -2,9 +2,9 @@
 
 <div align="center">
 
-![npm version](https://img.shields.io/npm/v/@galihvsx/gmr-scraper?style=for-the-badge)
-![license](https://img.shields.io/npm/l/@galihvsx/gmr-scraper?style=for-the-badge)
-![downloads](https://img.shields.io/npm/dm/@galihvsx/gmr-scraper?style=for-the-badge)
+![npm version](https://img.shields.io/npm/v/%40galihvsx%2Fgmr-scraper?style=for-the-badge)
+![license](https://img.shields.io/npm/l/%40galihvsx%2Fgmr-scraper?style=for-the-badge)
+![downloads](https://img.shields.io/npm/dw/%40galihvsx%2Fgmr-scraper?style=for-the-badge)
 ![build](https://img.shields.io/github/actions/workflow/status/galihvsx/gmr-scraper/ci.yml?style=for-the-badge)
 
 **Modern, production-ready Google Maps review scraper**
